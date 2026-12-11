@@ -78,6 +78,7 @@ static const StringTable s_DE = {
     L"ABGEBROCHEN",
     L"Erfolgreich:",
     L"Fehlgeschlagen:",
+    L"\u00DCbersprungen:",
 };
 
 static const StringTable s_EN = {
@@ -157,6 +158,7 @@ static const StringTable s_EN = {
     L"CANCELLED",
     L"Succeeded:",
     L"Failed:",
+    L"Skipped:",
 };
 
 static const StringTable* s_pActive = &s_DE;

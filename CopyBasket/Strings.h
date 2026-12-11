@@ -78,6 +78,7 @@ struct StringTable {
     const wchar_t* LogAborted;
     const wchar_t* LogSucceeded;
     const wchar_t* LogFailed;
+    const wchar_t* LogSkipped;
 };
 
 const StringTable& GetStrings();
