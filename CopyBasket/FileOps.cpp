@@ -48,8 +48,13 @@ class CFileOperationProgressSink : public IFileOperationProgressSink {
     // COPYENGINE_S_USER_IGNORED, a success code: the basket entry is removed
     // like a processed one (the user has decided about it), and the path is
     // remembered so the post-check reports it as skipped, not as failed.
+    // COPYENGINE_S_PENDING is no result: the engine reports it when it parks
+    // an item on a conflict/error prompt and sends the real outcome (S_OK,
+    // USER_IGNORED, USER_CANCELLED, ...) in a second callback once the user
+    // has answered. Counting it as success removed cancelled items from the
+    // basket.
     void Track(IShellItem* psiItem, HRESULT hr) {
-        if (!psiItem || FAILED(hr)) return;
+        if (!psiItem || FAILED(hr) || hr == COPYENGINE_S_PENDING) return;
         bool skipped = (hr == COPYENGINE_S_USER_IGNORED);
         if (!skipped && !m_removeFromBasket) return;
         PWSTR pszPath = NULL;
