@@ -69,7 +69,7 @@ static const StringTable s_DE = {
     // Busy notification
     L"Vorgang l\u00E4uft",
     L"Eine Kopier- oder Verschiebe-Operation l\u00E4uft bereits. "
-    L"Bitte warten Sie, bis diese abgeschlossen ist, bevor Sie eine neue starten.",
+    L"Bitte warte, bis diese abgeschlossen ist, bevor du eine neue startest.",
 
     // Operation log
     L"KOPIEREN",
