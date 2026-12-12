@@ -65,6 +65,26 @@ FEATURES
 CHANGELOG
 --------------------------------------------------------------------------------
 
+v1.7.7
+  - Fix: After "Skip this file" in Windows' conflict dialog (or "Skip" in
+    the folder-merge prompt), CopyBasket still reported "Operation
+    cancelled: 1 of 1 files were not processed". Skipped files are now a
+    category of their own: skipping alone shows no dialog; when an
+    incident log is written for another reason, they are listed under
+    "Skipped:". Skipped entries leave the basket
+  - Fix: False alarm after "Replace" and "Keep both". A copy keeps the
+    source's timestamp, so replacing an unchanged file (e.g. copying the
+    same basket into the same folder twice) left the destination looking
+    untouched; keeping both files writes "name (2).ext" and leaves the
+    original as it was. Both counted as "not processed". The file Windows
+    reports as created now counts as well
+  - Fix: Cancelled entries left the basket. "Cancel" in the conflict
+    dialog removed the entry although nothing was copied or moved; the
+    same happened to a folder when cancelling somewhere inside it. An
+    entry now leaves the basket only when Windows finished or skipped it
+    and none of its files is left unprocessed
+  - German busy message ("Vorgang läuft") now uses the informal "du"
+
 v1.7.6
   - Fix: "CopyBasket" appeared twice when right-clicking a folder in the
     navigation pane (the folder tree on the left). Explorer builds a tree

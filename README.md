@@ -22,10 +22,10 @@ A Windows Explorer shell extension that lets you collect files into a virtual "b
 | **Drag & Drop** | Drop files or folders from Explorer directly onto the open basket dialog to add them |
 | **Directory Preview** | TreeView panel shows the full recursive contents of the selected basket entry, with real Explorer icons |
 | **Resizable Split** | Adjustable splitter between ListView and TreeView — saved across sessions |
-| **Incident Log** | Aborted or incomplete operations are logged in detail and surfaced via a TaskDialog with "Open Log" button |
+| **Incident Log** | Aborted or incomplete operations are logged in detail and surfaced via a TaskDialog with "Open Log" button; files you skip in Windows' conflict dialog are not an incident |
 | **Direct Operations** | "Copy to..." / "Move to..." work on selected files when the basket is empty |
 | **Async File Ops** | All copy/move operations run on a background thread via IFileOperation — Explorer stays responsive |
-| **Smart Basket** | Only successfully processed files are removed from the basket — partial failures keep remaining items |
+| **Smart Basket** | Entries leave the basket once Windows has copied/moved them or you chose to skip them — cancelled or failed entries stay, including a folder cancelled partway through |
 | **Thread-safe Storage** | Basket file is serialised across Explorer processes via a named mutex; writes are atomic (temp file + `MoveFileExW`) so concurrent operations cannot lose entries or leave it half-written |
 | **Navigation Pane** | Works with items selected in the Explorer navigation pane and virtual folders |
 | **i18n** | German and English UI, switchable via Settings dialog |
@@ -142,6 +142,12 @@ This project is provided as-is. See the [LICENSE](LICENSE) file for details.
 ---
 
 ## 📝 Changelog
+
+### v1.7.7
+- **Fix: "Operation cancelled" after skipping a file in Windows' conflict dialog** — when a basket item already existed at the destination and you chose "Skip this file" (or "Skip" in the folder-merge prompt), CopyBasket still reported "1 of 1 files were not processed". The filesystem post-check only knew "succeeded" and "not processed". Skipped items (`COPYENGINE_S_USER_IGNORED`) are now a category of their own: skipping alone shows no dialog, and when an incident log is written for another reason, skipped files are listed under "Skipped:". Skipped entries leave the basket
+- **Fix: false alarm after "Replace" and "Keep both"** — a copy keeps the source's last-write time, so replacing an unchanged file (e.g. copying the same basket into the same folder twice) left the destination's timestamp where it was; keeping both files writes `name (2).ext` and leaves the original untouched. Both were reported as "not processed". The post-check now also accepts the item the copy engine reports as created (`psiNewlyCreated`), if it exists
+- **Fix: cancelled entries left the basket** — cancelling in the conflict dialog removed the entry although nothing was copied or moved: the engine first reports an item it parks on a prompt as `COPYENGINE_S_PENDING`, which was counted as success. A folder entry also left the basket when you cancelled inside it, because the engine reports the folder as `COPYENGINE_S_MERGE` as soon as the merge starts. The basket is now updated after the post-check: an entry leaves only when the engine finished or skipped it and none of its files is left unprocessed
+- German busy message ("Vorgang läuft") now uses the informal "du"
 
 ### v1.7.6
 - **Fix: "CopyBasket" appeared twice when right-clicking a folder in the navigation pane** — Explorer's folder tree (`INameSpaceTreeControl`) composes a tree node's context menu from two separate default menus that both insert into the same `HMENU`: the item menu (`Directory` registration, initialized with the folder as selection) and the folder's own background menu (`Directory\Background` registration, initialized with `pidlFolder` only). Each menu created its own handler instance, so the submenu showed up twice — the second copy in background mode, without "Add to basket"/"Copy path" and, with an empty basket, everything except "Settings" grayed out. The top-level popup now carries a process-unique tag in its `dwItemData`, and `QueryContextMenu` adds nothing when that tag is already present in the menu. The item instance runs first, so the complete variant is the one that stays. Same technique TortoiseSVN/TortoiseGit use for this Explorer behavior

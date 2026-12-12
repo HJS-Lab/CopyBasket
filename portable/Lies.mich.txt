@@ -70,6 +70,29 @@ FUNKTIONEN
 VERSIONSHISTORIE
 --------------------------------------------------------------------------------
 
+v1.7.7
+  - Fix: Nach „Diese Datei überspringen" im Windows-Konfliktdialog (bzw.
+    „Überspringen" bei der Ordner-Abfrage) meldete CopyBasket am Ende
+    trotzdem „Vorgang abgebrochen: 1 von 1 Dateien wurden nicht
+    verarbeitet". Übersprungene Dateien sind jetzt eine eigene Kategorie:
+    Überspringen allein zeigt keinen Dialog; wird aus anderem Grund ein
+    Protokoll geschrieben, stehen sie dort unter „Übersprungen:".
+    Übersprungene Einträge verlassen den Korb
+  - Fix: Fehlalarm nach „Ersetzen" und „Beide behalten". Eine Kopie
+    übernimmt den Zeitstempel der Quelle; beim Ersetzen einer
+    unveränderten Datei (z. B. denselben Korb zweimal in denselben Ordner
+    kopieren) sah das Ziel danach unverändert aus. „Beide behalten" legt
+    „name (2).ext" an und lässt das Original stehen. Beides galt als
+    „nicht verarbeitet". Jetzt zählt auch die Datei, die Windows als
+    angelegt meldet
+  - Fix: Abgebrochene Einträge verließen den Korb. „Abbrechen" im
+    Konfliktdialog entfernte den Eintrag, obwohl nichts kopiert oder
+    verschoben wurde; ebenso einen Ordner, in dem man weiter innen
+    abgebrochen hat. Ein Eintrag verlässt den Korb jetzt nur noch, wenn
+    Windows ihn erledigt oder übersprungen hat und keine seiner Dateien
+    unverarbeitet blieb
+  - Meldung „Vorgang läuft" duzt jetzt
+
 v1.7.6
   - Fix: „CopyBasket" erschien beim Rechtsklick auf einen Ordner im
     Navigationsbereich (linker Ordnerbaum) zweimal. Der Explorer baut das
