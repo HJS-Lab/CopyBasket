@@ -5,6 +5,8 @@
 #include <process.h>
 #include <wrl/client.h>
 #include <cstdio>
+#include <map>
+#include <set>
 #include "FileOps.h"
 #include "BasketStore.h"
 #include "Strings.h"
@@ -34,43 +36,77 @@ BOOL IsBusy() {
     return g_fileOpInFlight != 0 ? TRUE : FALSE;
 }
 
+// Case-insensitive path keys (same comparison as BasketStore).
+struct PathLess {
+    bool operator()(const std::wstring& a, const std::wstring& b) const {
+        return _wcsicmp(a.c_str(), b.c_str()) < 0;
+    }
+};
+typedef std::set<std::wstring, PathLess> PathSet;
+typedef std::map<std::wstring, std::wstring, PathLess> PathMap;
+
+static std::wstring ItemPath(IShellItem* psi) {
+    std::wstring path;
+    PWSTR psz = NULL;
+    if (psi && SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &psz))) {
+        path = psz;
+        CoTaskMemFree(psz);
+    }
+    return path;
+}
+
 // ---------------------------------------------------------------------------
-// CFileOperationProgressSink — removes files from basket after each success
-// and remembers what the user chose to skip
+// CFileOperationProgressSink — records the engine's verdict per item (top-level
+// and nested). Basket update and incident log are decided afterwards in
+// ExecuteFileOpCOM, together with the filesystem post-check.
 // ---------------------------------------------------------------------------
 class CFileOperationProgressSink : public IFileOperationProgressSink {
     volatile LONG m_cRef;
-    bool m_removeFromBasket;
-    std::vector<std::wstring> m_processed;  // successfully processed paths
-    std::vector<std::wstring> m_skipped;    // items the user chose to skip
+    PathMap m_done;     // source -> item the engine created ("" if none reported)
+    PathSet m_skipped;  // items the user chose to skip
 
     // "Skip" in the file-conflict or folder-merge prompt is reported as
-    // COPYENGINE_S_USER_IGNORED, a success code: the basket entry is removed
-    // like a processed one (the user has decided about it), and the path is
-    // remembered so the post-check reports it as skipped, not as failed.
-    // COPYENGINE_S_PENDING is no result: the engine reports it when it parks
-    // an item on a conflict/error prompt and sends the real outcome (S_OK,
-    // USER_IGNORED, USER_CANCELLED, ...) in a second callback once the user
-    // has answered. Counting it as success removed cancelled items from the
-    // basket.
-    void Track(IShellItem* psiItem, HRESULT hr) {
-        if (!psiItem || FAILED(hr) || hr == COPYENGINE_S_PENDING) return;
-        bool skipped = (hr == COPYENGINE_S_USER_IGNORED);
-        if (!skipped && !m_removeFromBasket) return;
-        PWSTR pszPath = NULL;
-        if (SUCCEEDED(psiItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath))) {
-            if (skipped) m_skipped.push_back(pszPath);
-            if (m_removeFromBasket) m_processed.push_back(pszPath);
-            CoTaskMemFree(pszPath);
-        }
+    // COPYENGINE_S_USER_IGNORED, a success code: the user has decided about
+    // the item, so it counts as handled, but is reported as skipped, not as
+    // failed. COPYENGINE_S_PENDING is no result: the engine reports it when it
+    // parks an item on a conflict/error prompt and sends the real outcome
+    // (S_OK, USER_IGNORED, USER_CANCELLED, ...) in a second callback once the
+    // user has answered. Counting it as success removed cancelled items from
+    // the basket.
+    void Track(IShellItem* psiItem, HRESULT hr, IShellItem* psiNewlyCreated) {
+        if (FAILED(hr) || hr == COPYENGINE_S_PENDING) return;
+        std::wstring src = ItemPath(psiItem);
+        if (src.empty()) return;
+        if (hr == COPYENGINE_S_USER_IGNORED) m_skipped.insert(src);
+        else                                 m_done[src] = ItemPath(psiNewlyCreated);
     }
 
 public:
-    CFileOperationProgressSink(bool removeFromBasket)
-        : m_cRef(1), m_removeFromBasket(removeFromBasket) {
+    CFileOperationProgressSink() : m_cRef(1) {}
+
+    // The engine finished the item: done or skipped by the user.
+    bool Handled(const std::wstring& path) const {
+        return m_done.count(path) != 0 || m_skipped.count(path) != 0;
     }
 
-    const std::vector<std::wstring>& SkippedPaths() const { return m_skipped; }
+    bool AnySkipped() const { return !m_skipped.empty(); }
+
+    // The item itself or one of its parent folders was skipped by the user.
+    bool SkippedSelfOrParent(std::wstring path) const {
+        for (;;) {
+            if (m_skipped.count(path)) return true;
+            size_t cut = path.find_last_of(L'\\');
+            if (cut == std::wstring::npos) return false;
+            path.resize(cut);
+        }
+    }
+
+    // The engine reported the item done and the item it created still exists.
+    bool CreatedItemExists(const std::wstring& path) const {
+        auto it = m_done.find(path);
+        return it != m_done.end() && !it->second.empty() &&
+               GetFileAttributesW(it->second.c_str()) != INVALID_FILE_ATTRIBUTES;
+    }
 
     // IUnknown
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) {
@@ -90,14 +126,7 @@ public:
     }
 
     IFACEMETHODIMP StartOperations()    { return S_OK; }
-    IFACEMETHODIMP FinishOperations(HRESULT) {
-        if (m_removeFromBasket && !m_processed.empty()) {
-            // Atomic remove preserves any entries the user added during the
-            // operation (read-modify-write happens under a single lock).
-            BasketStore::RemoveFiles(m_processed);
-        }
-        return S_OK;
-    }
+    IFACEMETHODIMP FinishOperations(HRESULT) { return S_OK; }
     IFACEMETHODIMP PreRenameItem(DWORD, IShellItem*, LPCWSTR) { return S_OK; }
     IFACEMETHODIMP PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) { return S_OK; }
     IFACEMETHODIMP PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) { return S_OK; }
@@ -111,12 +140,14 @@ public:
     IFACEMETHODIMP PauseTimer() { return S_OK; }
     IFACEMETHODIMP ResumeTimer() { return S_OK; }
 
-    IFACEMETHODIMP PostCopyItem(DWORD, IShellItem* psiItem, IShellItem*, LPCWSTR, HRESULT hrCopy, IShellItem*) {
-        Track(psiItem, hrCopy);
+    IFACEMETHODIMP PostCopyItem(DWORD, IShellItem* psiItem, IShellItem*, LPCWSTR, HRESULT hrCopy,
+                                IShellItem* psiNewlyCreated) {
+        Track(psiItem, hrCopy, psiNewlyCreated);
         return S_OK;
     }
-    IFACEMETHODIMP PostMoveItem(DWORD, IShellItem* psiItem, IShellItem*, LPCWSTR, HRESULT hrMove, IShellItem*) {
-        Track(psiItem, hrMove);
+    IFACEMETHODIMP PostMoveItem(DWORD, IShellItem* psiItem, IShellItem*, LPCWSTR, HRESULT hrMove,
+                                IShellItem* psiNewlyCreated) {
+        Track(psiItem, hrMove, psiNewlyCreated);
         return S_OK;
     }
 };
@@ -128,16 +159,18 @@ public:
 struct ExpectedFile {
     std::wstring sourcePath;
     std::wstring destPath;
+    size_t entry;               // index of its basket entry in the scheduled list
     bool destPreexisted;        // did destPath already exist before the op?
     FILETIME destPreWriteTime;  // its last-write time if it preexisted
 };
 
 // Snapshot the destination's pre-op state so the COPY post-check can tell a
 // real copy/overwrite from a conflict-dialog "skip" (dest left untouched).
-static ExpectedFile MakeExpected(const std::wstring& src, const std::wstring& dst) {
+static ExpectedFile MakeExpected(const std::wstring& src, const std::wstring& dst, size_t entry) {
     ExpectedFile ef;
     ef.sourcePath = src;
     ef.destPath = dst;
+    ef.entry = entry;
     ef.destPreexisted = false;
     ef.destPreWriteTime = FILETIME{};
     WIN32_FILE_ATTRIBUTE_DATA fad;
@@ -149,7 +182,7 @@ static ExpectedFile MakeExpected(const std::wstring& src, const std::wstring& ds
 }
 
 static void EnumerateFilesRecursive(const std::wstring& srcDir, const std::wstring& destDir,
-                                    std::vector<ExpectedFile>& out) {
+                                    size_t entry, std::vector<ExpectedFile>& out) {
     std::wstring pattern = srcDir + L"\\*";
     WIN32_FIND_DATAW fd;
     HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
@@ -164,9 +197,9 @@ static void EnumerateFilesRecursive(const std::wstring& srcDir, const std::wstri
         // cyclic junctions or explode into a whole-volume walk → bad_alloc.
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
             !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-            EnumerateFilesRecursive(srcFull, destFull, out);
+            EnumerateFilesRecursive(srcFull, destFull, entry, out);
         } else {
-            out.push_back(MakeExpected(srcFull, destFull));
+            out.push_back(MakeExpected(srcFull, destFull, entry));
         }
     } while (FindNextFileW(hFind, &fd));
 
@@ -176,7 +209,8 @@ static void EnumerateFilesRecursive(const std::wstring& srcDir, const std::wstri
 static std::vector<ExpectedFile> BuildExpectedFiles(const std::vector<std::wstring>& files,
                                                      const std::wstring& destFolder) {
     std::vector<ExpectedFile> expected;
-    for (const auto& path : files) {
+    for (size_t i = 0; i < files.size(); i++) {
+        const std::wstring& path = files[i];
         DWORD attr = GetFileAttributesW(path.c_str());
         if (attr == INVALID_FILE_ATTRIBUTES) continue;
 
@@ -185,9 +219,9 @@ static std::vector<ExpectedFile> BuildExpectedFiles(const std::vector<std::wstri
         std::wstring itemDest = destFolder + L"\\" + name;
 
         if ((attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
-            EnumerateFilesRecursive(path, itemDest, expected);
+            EnumerateFilesRecursive(path, itemDest, i, expected);
         } else {
-            expected.push_back(MakeExpected(path, itemDest));
+            expected.push_back(MakeExpected(path, itemDest, i));
         }
     }
     return expected;
@@ -343,20 +377,11 @@ struct PostCheckResult {
     std::vector<std::wstring> actuallySucceeded;
     std::vector<std::wstring> skipped;       // user chose "skip" (file or folder)
     std::vector<std::wstring> notProcessed;  // real failures / not reached
+    std::set<size_t> openEntries;            // entries with a file in notProcessed
 };
 
-// True if path is one of the skipped items or lies inside a skipped folder.
-static bool IsUnderSkipped(const std::wstring& path, const std::vector<std::wstring>& skipped) {
-    for (const auto& s : skipped) {
-        if (path.size() < s.size()) continue;
-        if (_wcsnicmp(path.c_str(), s.c_str(), s.size()) != 0) continue;
-        if (path.size() == s.size() || path[s.size()] == L'\\') return true;
-    }
-    return false;
-}
-
 static PostCheckResult ClassifyOutcome(const std::vector<ExpectedFile>& expected, UINT wFunc,
-                                       const std::vector<std::wstring>& userSkipped) {
+                                       const CFileOperationProgressSink& sink) {
     PostCheckResult r;
     for (const auto& ef : expected) {
         bool srcExists = (GetFileAttributesW(ef.sourcePath.c_str()) != INVALID_FILE_ATTRIBUTES);
@@ -373,14 +398,24 @@ static PostCheckResult ClassifyOutcome(const std::vector<ExpectedFile>& expected
             // have pre-dated the operation and been skipped in the conflict
             // dialog. Count success only when the dest is newly created, or an
             // existing dest was actually overwritten (last-write time moved).
+            // A copy keeps the source's write time, so "Replace" with an
+            // unchanged file leaves it where it was, and "Keep both" writes
+            // "name (2).ext" next to the untouched dest: both are confirmed by
+            // the item the engine reports as created.
             if (!destExists)               done = false;
             else if (!ef.destPreexisted)   done = true;
-            else done = (CompareFileTime(&destFad.ftLastWriteTime, &ef.destPreWriteTime) != 0);
+            else done = (CompareFileTime(&destFad.ftLastWriteTime, &ef.destPreWriteTime) != 0) ||
+                        sink.CreatedItemExists(ef.sourcePath);
         }
 
-        if (done)                                            r.actuallySucceeded.push_back(ef.sourcePath);
-        else if (IsUnderSkipped(ef.sourcePath, userSkipped)) r.skipped.push_back(ef.sourcePath);
-        else                                                 r.notProcessed.push_back(ef.sourcePath);
+        if (done) {
+            r.actuallySucceeded.push_back(ef.sourcePath);
+        } else if (sink.SkippedSelfOrParent(ef.sourcePath)) {
+            r.skipped.push_back(ef.sourcePath);
+        } else {
+            r.notProcessed.push_back(ef.sourcePath);
+            r.openEntries.insert(ef.entry);
+        }
     }
     return r;
 }
@@ -418,7 +453,7 @@ static BOOL ExecuteFileOpCOM(HWND hwndOwner, UINT wFunc, const std::vector<std::
     // deeply nested directories).
     std::vector<ExpectedFile> expectedFiles = BuildExpectedFiles(files, destFolder);
 
-    CFileOperationProgressSink* pSink = new CFileOperationProgressSink(removeFromBasket);
+    CFileOperationProgressSink* pSink = new CFileOperationProgressSink();
     DWORD dwCookie = 0;
     pfo->Advise(pSink, &dwCookie);
 
@@ -427,17 +462,30 @@ static BOOL ExecuteFileOpCOM(HWND hwndOwner, UINT wFunc, const std::vector<std::
     BOOL fAnyAborted = FALSE;
     pfo->GetAnyOperationsAborted(&fAnyAborted);
 
-    // ---- Phase 3: filesystem post-check, write log / show dialog if needed ----
+    // ---- Phase 3: filesystem post-check, basket update, log / dialog if needed ----
     // Skipping is the user's decision, not an incident: skipped items get their
     // own category and alone never trigger the log/dialog.
-    const std::vector<std::wstring>& userSkipped = pSink->SkippedPaths();
-    PostCheckResult outcome = ClassifyOutcome(expectedFiles, wFunc, userSkipped);
+    PostCheckResult outcome = ClassifyOutcome(expectedFiles, wFunc, *pSink);
+
+    // An entry leaves the basket once the engine has handled it (done or
+    // skipped) and none of its files is left unprocessed. The second condition
+    // keeps a folder whose merge started (COPYENGINE_S_MERGE, a success code)
+    // but was cancelled further in. Atomic remove preserves entries the user
+    // added during the operation (read-modify-write under a single lock).
+    if (removeFromBasket) {
+        std::vector<std::wstring> finished;
+        for (size_t i = 0; i < files.size(); i++) {
+            if (pSink->Handled(files[i]) && !outcome.openEntries.count(i))
+                finished.push_back(files[i]);
+        }
+        if (!finished.empty()) BasketStore::RemoveFiles(finished);
+    }
 
     // Skipping a folder in the merge prompt also raises the "any aborted" flag
     // although the operation completes (hr == S_OK); a real cancel always
     // fails hr (COPYENGINE_E_USER_CANCELLED). With user skips present, only a
     // failed hr therefore counts as an abort.
-    bool aborted = fAnyAborted && (userSkipped.empty() || FAILED(hr));
+    bool aborted = fAnyAborted && (!pSink->AnySkipped() || FAILED(hr));
 
     if (aborted || !outcome.notProcessed.empty()) {
         std::wstring logPath = WriteOperationLog(wFunc, destFolder, aborted,
